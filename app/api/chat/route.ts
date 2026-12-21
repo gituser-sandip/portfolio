@@ -172,6 +172,8 @@ async function enforceRateLimit(request: NextRequest, responseHeaders: Headers):
     visitorDailyLimit.limit(ip),
     globalDailyLimit.limit('all-visitors'),
   ]);
+  responseHeaders.set('X-Chat-Daily-Limit', String(VISITOR_DAILY_LIMIT));
+  responseHeaders.set('X-Chat-Daily-Remaining', String(visitorDaily.remaining));
   const result = !visitorDaily.success ? visitorDaily : globalDaily;
   responseHeaders.set('X-RateLimit-Limit', String(result.limit));
   responseHeaders.set('X-RateLimit-Remaining', String(result.remaining));
@@ -187,6 +189,13 @@ async function enforceRateLimit(request: NextRequest, responseHeaders: Headers):
   }
 
   return { success: true };
+}
+
+export async function GET(request: NextRequest) {
+  if (!allowedOrigins.has(getRequestOrigin(request))) return json(request, { error: 'Forbidden.' }, 403);
+  if (!visitorDailyLimit) return json(request, { error: 'Usage information is unavailable.' }, 503);
+  const usage = await visitorDailyLimit.getRemaining(getClientIp(request));
+  return NextResponse.json({ limit: VISITOR_DAILY_LIMIT, remaining: usage.remaining, reset: usage.reset }, { headers: securityHeaders(request) });
 }
 
 async function verifyTurnstile(token: unknown, request: NextRequest) {

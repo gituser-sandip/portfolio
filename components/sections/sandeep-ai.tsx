@@ -22,6 +22,7 @@ export function SandeepAi() {
   const [input, setInput] = React.useState('');
   const [messages, setMessages] = React.useState<ChatMessage[]>(starterMessages);
   const [isLoading, setIsLoading] = React.useState(false);
+  const [usage, setUsage] = React.useState<{ limit: number; remaining: number } | null>(null);
   const inputRef = React.useRef<HTMLInputElement>(null);
   const scrollRef = React.useRef<HTMLDivElement>(null);
 
@@ -37,6 +38,10 @@ export function SandeepAi() {
   React.useEffect(() => {
     if (!isOpen) return;
     inputRef.current?.focus();
+    fetch('/api/chat', { headers: { Accept: 'application/json' } })
+      .then((response) => response.ok ? response.json() : null)
+      .then((data) => { if (data && typeof data.limit === 'number' && typeof data.remaining === 'number') setUsage(data); })
+      .catch(() => undefined);
   }, [isOpen]);
 
   React.useEffect(() => {
@@ -73,6 +78,9 @@ export function SandeepAi() {
         body: JSON.stringify({ messages: nextMessages }),
       });
       const data = await response.json();
+      const remaining = response.headers.get('X-Chat-Daily-Remaining');
+      const limit = response.headers.get('X-Chat-Daily-Limit');
+      if (remaining !== null && limit !== null) setUsage({ remaining: Number(remaining), limit: Number(limit) });
 
       if (!response.ok) {
         throw new Error(data.error || 'The assistant is unavailable right now.');
@@ -123,6 +131,16 @@ export function SandeepAi() {
                 <X size={16} />
               </button>
             </div>
+            {usage ? (
+              <div className='border-b border-white/10 px-4 py-2.5' aria-label={`${usage.remaining} of ${usage.limit} daily messages remaining`}>
+                <div className='mb-1.5 flex justify-between text-[10px] text-white/50'>
+                  <span>Daily messages</span><span>{usage.remaining} / {usage.limit} left</span>
+                </div>
+                <div className='h-1 overflow-hidden rounded-full bg-white/10' role='progressbar' aria-valuemin={0} aria-valuemax={usage.limit} aria-valuenow={usage.limit - usage.remaining} aria-label='Daily chat usage'>
+                  <div className='h-full rounded-full bg-red-400 transition-[width]' style={{ width: `${Math.min(100, Math.max(0, ((usage.limit - usage.remaining) / usage.limit) * 100))}%` }} />
+                </div>
+              </div>
+            ) : null}
             <div className='h-72 overflow-y-auto px-4 py-4 [scrollbar-width:thin]' ref={scrollRef} aria-live='polite'>
               {messages.map((message, index) => (
                 <div className={'mb-3 flex ' + (message.role === 'user' ? 'justify-end' : 'justify-start')} key={index}>
