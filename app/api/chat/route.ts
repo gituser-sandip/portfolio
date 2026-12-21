@@ -44,6 +44,9 @@ const MAX_MESSAGE_LENGTH = 500;
 const MAX_TOTAL_MESSAGE_LENGTH = 2500;
 const MAX_TOKENS_RESPONSE = 220;
 const REQUEST_TIMEOUT_MS = 15000;
+const VISITOR_BURST_LIMIT = 8;
+const VISITOR_DAILY_LIMIT = 40;
+const GLOBAL_DAILY_LIMIT = 1000;
 const DEFAULT_CHAT_MODEL = 'openrouter/free';
 const isProduction = process.env.NODE_ENV === 'production' || process.env.VERCEL_ENV === 'production';
 const requireDistributedRateLimit = process.env.REQUIRE_DISTRIBUTED_RATE_LIMIT !== 'false';
@@ -52,18 +55,16 @@ const allowedOrigins = new Set([
   ...(isProduction ? [] : DEVELOPMENT_ORIGINS),
 ]);
 
-const ratelimit =
+const redis =
   process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN
-    ? new Ratelimit({
-        redis: new Redis({
+    ? new Redis({
           url: process.env.UPSTASH_REDIS_REST_URL,
           token: process.env.UPSTASH_REDIS_REST_TOKEN,
-        }),
-        limiter: Ratelimit.slidingWindow(8, '60 s'),
-        analytics: true,
-        prefix: 'sandeep_ai',
-      })
+        })
     : null;
+const visitorBurstLimit = redis ? new Ratelimit({ redis, limiter: Ratelimit.slidingWindow(VISITOR_BURST_LIMIT, '60 s'), prefix: 'sandeep_ai:burst' }) : null;
+const visitorDailyLimit = redis ? new Ratelimit({ redis, limiter: Ratelimit.fixedWindow(VISITOR_DAILY_LIMIT, '1 d'), prefix: 'sandeep_ai:visitor_daily' }) : null;
+const globalDailyLimit = redis ? new Ratelimit({ redis, limiter: Ratelimit.fixedWindow(GLOBAL_DAILY_LIMIT, '1 d'), prefix: 'sandeep_ai:global_daily' }) : null;
 
 function getRequestOrigin(request: NextRequest) {
   const origin = request.headers.get('origin');
@@ -152,29 +153,26 @@ function normalizeMessages(messages: unknown): { messages?: ChatMessage[]; error
   return { messages: normalized as ChatMessage[] };
 }
 
-function fallbackReply(messages: ChatMessage[]) {
-  const question = messages[messages.length - 1]?.text.toLowerCase() || '';
-
-  if (/hire|collaborat|available|contact|freelance/.test(question)) {
-    return 'Sandeep is open to focused remote frontend and UI engineering engagements. Please use the Contact section to share the product, scope, and timeline.';
-  }
-
-  if (/project|work|case stud|build/.test(question)) {
-    return 'Sandeep builds fast, accessible, conversion-focused web experiences, including React fitness platforms, property discovery interfaces, and workflow tools. His case studies show the product decisions behind each build.';
-  }
-
-  return 'Sandeep is a frontend engineer based in Nepal, focused on React, Next.js, TypeScript, Tailwind CSS, accessible UI systems, and performance. For project details or availability, please use the Contact section.';
-}
-
 async function enforceRateLimit(request: NextRequest, responseHeaders: Headers): Promise<RateLimitResult> {
-  if (!ratelimit) {
+  if (!redis || !visitorBurstLimit || !visitorDailyLimit || !globalDailyLimit) {
     if (isProduction && requireDistributedRateLimit) {
       return { success: false, status: 503, error: 'Chat is temporarily unavailable.' };
     }
     return { success: true };
   }
 
-  const result = await ratelimit.limit(getClientIp(request));
+  const ip = getClientIp(request);
+  const burst = await visitorBurstLimit.limit(ip);
+  if (!burst.success) {
+    const retryAfterSec = Math.max(1, Math.ceil((burst.reset - Date.now()) / 1000));
+    responseHeaders.set('Retry-After', String(retryAfterSec));
+    return { success: false, status: 429, error: 'Too many messages. Please wait a minute and try again.' };
+  }
+  const [visitorDaily, globalDaily] = await Promise.all([
+    visitorDailyLimit.limit(ip),
+    globalDailyLimit.limit('all-visitors'),
+  ]);
+  const result = !visitorDaily.success ? visitorDaily : globalDaily;
   responseHeaders.set('X-RateLimit-Limit', String(result.limit));
   responseHeaders.set('X-RateLimit-Remaining', String(result.remaining));
   responseHeaders.set('X-RateLimit-Reset', String(result.reset));
@@ -182,7 +180,10 @@ async function enforceRateLimit(request: NextRequest, responseHeaders: Headers):
   if (!result.success) {
     const retryAfterSec = Math.max(1, Math.ceil((result.reset - Date.now()) / 1000));
     responseHeaders.set('Retry-After', String(retryAfterSec));
-    return { success: false, status: 429, error: 'Too many requests. Try again in ' + retryAfterSec + ' seconds.' };
+    const error = visitorDaily.success
+      ? 'Daily chat limit reached for this visitor. Please try again tomorrow or use the Contact section.'
+      : 'The assistant has reached today’s usage limit. Please try again tomorrow or use the Contact section.';
+    return { success: false, status: 429, error };
   }
 
   return { success: true };
@@ -296,7 +297,7 @@ export async function POST(request: NextRequest) {
 
     if (!providerResponse.ok || providerData.error || !reply) {
       console.warn('Sandeep AI provider unavailable', { status: providerResponse.status });
-      return NextResponse.json({ reply: fallbackReply(normalized.messages) }, { status: 200, headers: responseHeaders });
+      return NextResponse.json({ error: 'The assistant is temporarily unavailable. Please try again shortly or use the Contact section.' }, { status: 503, headers: responseHeaders });
     }
 
     return NextResponse.json({ reply }, { status: 200, headers: responseHeaders });
@@ -305,7 +306,7 @@ export async function POST(request: NextRequest) {
       ? 'The AI provider timed out. Please try again.'
       : 'Failed to communicate with the AI provider.';
     console.warn('Sandeep AI provider request failed', { message });
-    return NextResponse.json({ reply: fallbackReply(normalized.messages) }, { status: 200, headers: responseHeaders });
+    return NextResponse.json({ error: message }, { status: 503, headers: responseHeaders });
   } finally {
     clearTimeout(timeout);
   }
