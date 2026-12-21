@@ -42,7 +42,8 @@ const MAX_BODY_BYTES = 12000;
 const MAX_MESSAGES = 12;
 const MAX_MESSAGE_LENGTH = 500;
 const MAX_TOTAL_MESSAGE_LENGTH = 2500;
-const MAX_TOKENS_RESPONSE = 220;
+// The free router may spend tokens on hidden reasoning before returning text.
+const MAX_TOKENS_RESPONSE = 500;
 const REQUEST_TIMEOUT_MS = 15000;
 const VISITOR_BURST_LIMIT = 8;
 const VISITOR_DAILY_LIMIT = 40;
